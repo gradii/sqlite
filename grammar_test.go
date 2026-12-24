@@ -575,6 +575,12 @@ func (s *GrammarSuite) TestTypeEnum() {
 	mockColumn.EXPECT().GetAllowed().Return([]any{"a", "b"}).Once()
 
 	s.Equal(`varchar check ("a" in ('a', 'b'))`, s.grammar.TypeEnum(mockColumn))
+
+	escapedColumn := mocksdriver.NewColumnDefinition(s.T())
+	escapedColumn.EXPECT().GetName().Return("status").Once()
+	escapedColumn.EXPECT().GetAllowed().Return([]any{"", "archived's"}).Once()
+
+	s.Equal(`varchar check ("status" in ('', 'archived''s'))`, s.grammar.TypeEnum(escapedColumn))
 }
 
 func (s *GrammarSuite) TestTypeUuid() {

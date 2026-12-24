@@ -457,7 +457,13 @@ func (r *SchemaGrammar) TypeDouble(column driver.ColumnDefinition) string {
 }
 
 func (r *SchemaGrammar) TypeEnum(column driver.ColumnDefinition) string {
-	return fmt.Sprintf(`varchar check ("%s" in (%s))`, column.GetName(), strings.Join(r.wrap.Quotes(cast.ToStringSlice(column.GetAllowed())), ", "))
+	allowed := column.GetAllowed()
+	values := make([]string, len(allowed))
+	for i, value := range allowed {
+		values[i] = schema.ColumnDefaultValue(cast.ToString(value))
+	}
+
+	return fmt.Sprintf("varchar check (%s in (%s))", r.wrap.Value(column.GetName()), strings.Join(values, ", "))
 }
 
 func (r *SchemaGrammar) TypeFloat(column driver.ColumnDefinition) string {
