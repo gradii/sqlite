@@ -4,6 +4,7 @@ import (
 	"github.com/gradii/framework/contracts/binding"
 	"github.com/gradii/framework/contracts/foundation"
 	"github.com/gradii/framework/errors"
+	sqliteerrors "github.com/gradii/sqlite/errors"
 )
 
 const (
@@ -28,6 +29,7 @@ func (r *ServiceProvider) Relationship() binding.Relationship {
 		ProvideFor: []string{
 			binding.DB,
 			binding.Orm,
+			binding.Schema,
 		},
 	}
 }
@@ -46,7 +48,12 @@ func (r *ServiceProvider) Register(app foundation.Application) {
 			return nil, errors.LogFacadeNotSet.SetModule(Name)
 		}
 
-		return NewSqlite(config, log, parameters["connection"].(string)), nil
+		connection, ok := parameters["connection"].(string)
+		if !ok || connection == "" {
+			return nil, sqliteerrors.ConnectionNotSet
+		}
+
+		return NewSqlite(config, log, connection), nil
 	})
 }
 
