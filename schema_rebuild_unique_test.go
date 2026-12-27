@@ -136,3 +136,106 @@ func TestRebuildKeepsConstraintOnRecreatedColumn(t *testing.T) {
 	_, err = db.Table("items").Insert(map[string]any{"label": "dup", "keep": "b"})
 	require.ErrorContains(t, err, "UNIQUE constraint failed")
 }
+
+func TestRebuildChangeDropsStaleInlineConstraintsAndPreservesForeignReferences(t *testing.T) {
+	config := frameworkconfig.NewApplication("")
+	name := "sqlite_rebuild_change_inline"
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "change_inline.db"))
+	config.Add("database", map[string]any{
+		"default": name,
+		"pool":    map[string]any{"max_open_conns": 1, "max_idle_conns": 1},
+		"connections": map[string]any{name: map[string]any{
+			"driver":   "sqlite",
+			"database": dsn,
+			"via":      func() (contractsdriver.Driver, error) { return NewSqlite(config, nil, name), nil },
+		}},
+	})
+	log := utils.NewTestLog()
+	db, err := frameworkdb.BuildDB(context.Background(), config, log, name, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Purge()) })
+	schema, err := frameworkschema.NewSchema(config, log, nil, NewSqlite(config, nil, name), nil, db)
+	require.NoError(t, err)
+	require.NoError(t, schema.EnableForeignKeyConstraints())
+
+	require.NoError(t, schema.Sql(`create table parents (id integer primary key)`))
+	require.NoError(t, schema.Sql(`insert into parents (id) values (1)`))
+	require.NoError(t, schema.Sql(`create table items ("id" integer not null primary key autoincrement, "status" varchar check ("status" in ('draft', 'live')) not null default 'draft', "code" varchar not null unique, "parent_id" integer references "parents"("id") on delete cascade)`))
+
+	require.NoError(t, schema.Table("items", func(table contractsschema.Blueprint) {
+		table.Integer("id").Change()
+		table.String("status").Default("custom_value").Change()
+		table.String("code").Nullable().Change()
+		table.BigInteger("parent_id").Nullable().Change()
+	}))
+
+	var createSQL string
+	require.NoError(t, db.SelectOne(&createSQL, `select sql from sqlite_master where type = 'table' and name = 'items'`))
+	require.NotContains(t, createSQL, "autoincrement")
+	require.NotContains(t, createSQL, "check")
+	require.NotContains(t, createSQL, "unique")
+	require.Contains(t, createSQL, `references "parents"("id") on delete cascade`)
+
+	// Former enum check and inline unique are gone, while inline foreign key still enforces parent existence.
+	_, err = db.Table("items").Insert(map[string]any{"id": 10, "status": "custom_value", "code": "dup", "parent_id": 1})
+	require.NoError(t, err)
+	_, err = db.Table("items").Insert(map[string]any{"id": 10, "status": "another_value", "code": "dup", "parent_id": 1})
+	require.NoError(t, err)
+	_, err = db.Table("items").Insert(map[string]any{"id": 11, "status": "custom_value", "code": "dup", "parent_id": 999})
+	require.Error(t, err)
+
+	// Explicitly dropping the foreign key removes the inline references constraint as well.
+	require.NoError(t, schema.Table("items", func(table contractsschema.Blueprint) {
+		table.BigInteger("parent_id").Nullable().Change()
+		table.DropForeign("parent_id")
+	}))
+	_, err = db.Table("items").Insert(map[string]any{"id": 12, "status": "custom_value", "code": "dup", "parent_id": 999})
+	require.NoError(t, err)
+}
+
+func TestSQLiteDateAndYearUseCurrent(t *testing.T) {
+	grammar := NewSchemaGrammar(utils.NewTestLog(), "")
+	bp := frameworkschema.NewBlueprint(nil, "", "events")
+	bp.Create()
+	bp.ID()
+	bp.Date("event_date").UseCurrent()
+	bp.Year("event_year").UseCurrent()
+	sqls, err := bp.ToSql(grammar)
+	require.NoError(t, err)
+	require.Equal(t, []string{
+		`create table "events" ("id" integer not null primary key autoincrement, "event_date" date not null default CURRENT_DATE, "event_year" integer not null default (CAST(strftime('%Y', 'now') AS INTEGER)))`,
+	}, sqls)
+
+	config := frameworkconfig.NewApplication("")
+	name := "sqlite_date_year_use_current"
+	dsn := "file:" + filepath.ToSlash(filepath.Join(t.TempDir(), "use_current.db"))
+	config.Add("database", map[string]any{
+		"default": name,
+		"pool":    map[string]any{"max_open_conns": 1, "max_idle_conns": 1},
+		"connections": map[string]any{name: map[string]any{
+			"driver":   "sqlite",
+			"database": dsn,
+			"via":      func() (contractsdriver.Driver, error) { return NewSqlite(config, nil, name), nil },
+		}},
+	})
+	log := utils.NewTestLog()
+	db, err := frameworkdb.BuildDB(context.Background(), config, log, name, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Purge()) })
+	schema, err := frameworkschema.NewSchema(config, log, nil, NewSqlite(config, nil, name), nil, db)
+	require.NoError(t, err)
+
+	require.NoError(t, schema.Create("events", func(table contractsschema.Blueprint) {
+		table.ID()
+		table.Date("event_date").UseCurrent()
+		table.Year("event_year").UseCurrent()
+	}))
+	require.NoError(t, schema.Sql(`insert into events default values`))
+	var row struct {
+		EventDate string `db:"event_date"`
+		EventYear int    `db:"event_year"`
+	}
+	require.NoError(t, db.SelectOne(&row, `select event_date, event_year from events where id = 1`))
+	require.Len(t, row.EventDate, 10)
+	require.GreaterOrEqual(t, row.EventYear, 2026)
+}

@@ -92,13 +92,19 @@ func (g *QueryGrammar) WhereTime(b core.Query, where core.Where) string {
 	return g.dateBasedWhere("%H:%M:%S", where)
 }
 
+var validSQLiteIndexName = regexp.MustCompile(`^[a-zA-Z0-9_$]+$`)
+
 // CompileIndexHint mirrors SQLiteGrammar::compileIndexHint().
 func (g *QueryGrammar) CompileIndexHint(b core.Query, hint *core.IndexHint) string {
-	if hint.Type == "force" {
-		return "indexed by " + hint.Index
+	if hint.Type != "force" {
+		return ""
+	}
+	if !validSQLiteIndexName.MatchString(hint.Index) {
+		b.SetError(errors.QueryIndexNameInvalid)
+		return ""
 	}
 
-	return ""
+	return "indexed by " + hint.Index
 }
 
 // CompileInsertOrIgnore mirrors SQLiteGrammar::compileInsertOrIgnore().

@@ -46,7 +46,7 @@ func (r *SchemaGrammar) schemaColumn(blueprint driver.Blueprint, column driver.C
 	case "binary":
 		kind = "blob"
 	case "year":
-		kind = "integer"
+		kind = r.TypeYear(column)
 	case "ipAddress":
 		kind = "varchar(45)"
 	case "macAddress":

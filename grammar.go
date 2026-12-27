@@ -437,6 +437,10 @@ func (r *SchemaGrammar) TypeChar(column driver.ColumnDefinition) string {
 }
 
 func (r *SchemaGrammar) TypeDate(column driver.ColumnDefinition) string {
+	if column.GetUseCurrent() {
+		column.Default(schema.Expression("CURRENT_DATE"))
+	}
+
 	return "date"
 }
 
@@ -536,6 +540,14 @@ func (r *SchemaGrammar) TypeTinyText(column driver.ColumnDefinition) string {
 
 func (r *SchemaGrammar) TypeUuid(column driver.ColumnDefinition) string {
 	return "varchar"
+}
+
+func (r *SchemaGrammar) TypeYear(column driver.ColumnDefinition) string {
+	if column.GetUseCurrent() {
+		column.Default(schema.Expression("(CAST(strftime('%Y', 'now') AS INTEGER))"))
+	}
+
+	return r.TypeInteger(column)
 }
 
 func (r *SchemaGrammar) addForeignKeys(commands []*driver.Command) string {

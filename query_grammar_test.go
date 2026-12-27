@@ -8,6 +8,7 @@ import (
 	"github.com/gradii/framework/contracts/database"
 	query "github.com/gradii/framework/database/query"
 	"github.com/gradii/framework/database/query/core"
+	"github.com/gradii/framework/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -153,5 +154,27 @@ func TestQueryGrammarCompileJsonLength(t *testing.T) {
 			assert.Equal(t, `select * from "goravel_users" where `+tt.sql, statement)
 			assert.Equal(t, []any{2}, bindings)
 		})
+	}
+}
+
+func TestQueryGrammarCompileIndexHint(t *testing.T) {
+	grammar := NewQueryGrammar("goravel_")
+
+	forced := query.NewBuilder(grammar).From("users", "").ForceIndex("idx_users$1")
+	require.Equal(t, `select * from "goravel_users" indexed by idx_users$1`, forced.ToSQL())
+	require.NoError(t, forced.Error())
+
+	for _, ignored := range []*query.Builder{
+		query.NewBuilder(grammar).From("users", "").UseIndex("idx-ignored"),
+		query.NewBuilder(grammar).From("users", "").IgnoreIndex("idx-ignored"),
+	} {
+		require.Equal(t, `select * from "goravel_users"`, ignored.ToSQL())
+		require.NoError(t, ignored.Error())
+	}
+
+	for _, invalid := range []string{"", "idx_a, idx_b", "idx-name", "idx) where 1=1 --", `idx"name`} {
+		builder := query.NewBuilder(grammar).From("users", "").ForceIndex(invalid)
+		_ = builder.ToSQL()
+		require.ErrorIs(t, builder.Error(), errors.QueryIndexNameInvalid)
 	}
 }

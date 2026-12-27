@@ -509,16 +509,10 @@ func (r *SchemaGrammar) compileSQLiteRebuild(blueprint driver.Blueprint, catalog
 				present[constraint.kind] = true
 			}
 			for i, constraint := range inline {
-				if remove[i] || present[constraint.kind] {
+				if remove[i] || present[constraint.kind] || constraint.kind != "references" {
 					continue
 				}
-				retained := part[constraint.start:constraint.end]
-				switch constraint.kind {
-				case "check":
-					retained = sqliteRename(retained, renames)
-				case "references":
-					retained = sqliteRenameForeign(retained, table, finalTable, renames)
-				}
+				retained := sqliteRenameForeign(part[constraint.start:constraint.end], table, finalTable, renames)
 				definition += " " + retained
 			}
 			part = definition
