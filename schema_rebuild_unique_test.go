@@ -160,11 +160,12 @@ func TestRebuildChangeDropsStaleInlineConstraintsAndPreservesForeignReferences(t
 
 	require.NoError(t, schema.Sql(`create table parents (id integer primary key)`))
 	require.NoError(t, schema.Sql(`insert into parents (id) values (1)`))
-	require.NoError(t, schema.Sql(`create table items ("id" integer not null primary key autoincrement, "status" varchar check ("status" in ('draft', 'live')) not null default 'draft', "code" varchar not null unique, "parent_id" integer references "parents"("id") on delete cascade)`))
+	require.NoError(t, schema.Sql(`create table items ("id" integer not null primary key autoincrement, "status" varchar check ("status" in ('draft', 'live')) not null default 'draft', "price" integer not null check ("price" >= 0), "code" varchar not null unique, "parent_id" integer references "parents"("id") on delete cascade)`))
 
 	require.NoError(t, schema.Table("items", func(table contractsschema.Blueprint) {
 		table.Integer("id").Change()
 		table.String("status").Default("custom_value").Change()
+		table.BigInteger("price").Change()
 		table.String("code").Nullable().Change()
 		table.BigInteger("parent_id").Nullable().Change()
 	}))
@@ -172,24 +173,32 @@ func TestRebuildChangeDropsStaleInlineConstraintsAndPreservesForeignReferences(t
 	var createSQL string
 	require.NoError(t, db.SelectOne(&createSQL, `select sql from sqlite_master where type = 'table' and name = 'items'`))
 	require.NotContains(t, createSQL, "autoincrement")
-	require.NotContains(t, createSQL, "check")
-	require.NotContains(t, createSQL, "unique")
+	require.Contains(t, createSQL, "primary key")
+	require.NotContains(t, createSQL, `'draft'`)
+	require.Contains(t, createSQL, `check ("price" >= 0)`)
+	require.Contains(t, createSQL, "unique")
 	require.Contains(t, createSQL, `references "parents"("id") on delete cascade`)
 
-	// Former enum check and inline unique are gone, while inline foreign key still enforces parent existence.
-	_, err = db.Table("items").Insert(map[string]any{"id": 10, "status": "custom_value", "code": "dup", "parent_id": 1})
+	// Former enum check is gone, while primary key, domain check, inline unique, and foreign key remain enforced.
+	_, err = db.Table("items").Insert(map[string]any{"id": 10, "status": "custom_value", "price": 5, "code": "dup", "parent_id": 1})
 	require.NoError(t, err)
-	_, err = db.Table("items").Insert(map[string]any{"id": 10, "status": "another_value", "code": "dup", "parent_id": 1})
-	require.NoError(t, err)
-	_, err = db.Table("items").Insert(map[string]any{"id": 11, "status": "custom_value", "code": "dup", "parent_id": 999})
+	_, err = db.Table("items").Insert(map[string]any{"id": 10, "status": "another_value", "price": 5, "code": "other", "parent_id": 1})
+	require.Error(t, err)
+	_, err = db.Table("items").Insert(map[string]any{"id": 11, "status": "another_value", "price": -1, "code": "other", "parent_id": 1})
+	require.Error(t, err)
+	_, err = db.Table("items").Insert(map[string]any{"id": 11, "status": "another_value", "price": 5, "code": "dup", "parent_id": 1})
+	require.Error(t, err)
+	_, err = db.Table("items").Insert(map[string]any{"id": 11, "status": "custom_value", "price": 5, "code": "other", "parent_id": 999})
 	require.Error(t, err)
 
-	// Explicitly dropping the foreign key removes the inline references constraint as well.
+	// Explicitly dropping primary, unique, and foreign key removes those inline constraints as well.
 	require.NoError(t, schema.Table("items", func(table contractsschema.Blueprint) {
 		table.BigInteger("parent_id").Nullable().Change()
+		table.DropPrimary()
+		table.DropUnique("code")
 		table.DropForeign("parent_id")
 	}))
-	_, err = db.Table("items").Insert(map[string]any{"id": 12, "status": "custom_value", "code": "dup", "parent_id": 999})
+	_, err = db.Table("items").Insert(map[string]any{"id": 10, "status": "custom_value", "price": 5, "code": "dup", "parent_id": 999})
 	require.NoError(t, err)
 }
 

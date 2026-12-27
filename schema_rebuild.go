@@ -141,6 +141,68 @@ func sqliteRemoveConstraint(definition string, constraint sqliteColumnConstraint
 	return strings.TrimSpace(definition[:constraint.start] + " " + definition[constraint.end:])
 }
 
+func sqliteStripAutoincrement(constraint string) string {
+	tokens := sqliteTokens(constraint)
+	var out strings.Builder
+	start := 0
+	for _, token := range tokens {
+		if !token.quoted && strings.EqualFold(token.value, "autoincrement") {
+			out.WriteString(strings.TrimRightFunc(constraint[start:token.start], unicode.IsSpace))
+			start = token.end
+		}
+	}
+	out.WriteString(constraint[start:])
+	return strings.Join(strings.Fields(out.String()), " ")
+}
+
+// sqliteIsInlineEnumCheck reports whether constraint is the unnamed inline membership check
+// emitted by TypeEnum: `check (<column> in ('...', ...))`. User-named or non-enum domain CHECK
+// constraints (such as `check (price >= 0)`) return false so column type changes preserve them.
+func sqliteIsInlineEnumCheck(constraint, column string) bool {
+	tokens := sqliteTokens(constraint)
+	if len(tokens) < 6 {
+		return false
+	}
+	if tokens[0].quoted || !strings.EqualFold(tokens[0].value, "check") {
+		return false
+	}
+	if tokens[1].quoted || tokens[1].value != "(" {
+		return false
+	}
+	if !tokens[2].identifier || !strings.EqualFold(tokens[2].value, column) {
+		return false
+	}
+	if tokens[3].quoted || !strings.EqualFold(tokens[3].value, "in") {
+		return false
+	}
+	if tokens[4].quoted || tokens[4].value != "(" {
+		return false
+	}
+	if tokens[len(tokens)-1].quoted || tokens[len(tokens)-1].value != ")" {
+		return false
+	}
+	if tokens[len(tokens)-2].quoted || tokens[len(tokens)-2].value != ")" {
+		return false
+	}
+	list := tokens[5 : len(tokens)-2]
+	if len(list) == 0 {
+		return true
+	}
+	if len(list)%2 == 0 {
+		return false
+	}
+	for i, token := range list {
+		if i%2 == 0 {
+			if !token.quoted || token.identifier {
+				return false
+			}
+		} else if token.quoted || token.value != "," {
+			return false
+		}
+	}
+	return true
+}
+
 // sqliteTokens keeps string literals and comments separate from identifiers during DDL rewriting.
 func sqliteTokens(sql string) []sqliteToken {
 	var result []sqliteToken
@@ -447,14 +509,21 @@ func (r *SchemaGrammar) compileSQLiteRebuild(blueprint driver.Blueprint, catalog
 				remove = true
 			}
 			for _, command := range blueprint.GetCommands() {
-				if command.Name != schema.CommandDropForeign || kind != "foreign" {
-					continue
-				}
-				if command.Index != "" && strings.EqualFold(command.Index, name) {
-					remove = true
-				}
-				if len(command.Columns) > 0 && equalDDLColumns(command.Columns, localColumns) {
-					remove = true
+				switch {
+				case command.Name == schema.CommandDropForeign && kind == "foreign":
+					if command.Index != "" && strings.EqualFold(command.Index, name) {
+						remove = true
+					}
+					if len(command.Columns) > 0 && equalDDLColumns(command.Columns, localColumns) {
+						remove = true
+					}
+				case command.Name == schema.CommandDropUnique && kind == "unique":
+					if command.Index != "" && strings.EqualFold(command.Index, name) {
+						remove = true
+					}
+					if len(command.Columns) > 0 && equalDDLColumns(command.Columns, localColumns) {
+						remove = true
+					}
 				}
 			}
 			if !remove {
@@ -484,6 +553,16 @@ func (r *SchemaGrammar) compileSQLiteRebuild(blueprint driver.Blueprint, catalog
 			if constraint.kind == "check" && sqliteReferences(part[constraint.start:constraint.end], discarded) {
 				remove[i] = true
 			}
+			if constraint.kind == "unique" {
+				for _, command := range blueprint.GetCommands() {
+					if command.Name != schema.CommandDropUnique {
+						continue
+					}
+					if equalDDLColumns(command.Columns, []string{name}) || (constraint.name != "" && strings.EqualFold(command.Index, constraint.name)) {
+						remove[i] = true
+					}
+				}
+			}
 			if constraint.kind == "references" {
 				for _, command := range blueprint.GetCommands() {
 					if command.Name != schema.CommandDropForeign {
@@ -509,11 +588,29 @@ func (r *SchemaGrammar) compileSQLiteRebuild(blueprint driver.Blueprint, catalog
 				present[constraint.kind] = true
 			}
 			for i, constraint := range inline {
-				if remove[i] || present[constraint.kind] || constraint.kind != "references" {
+				if remove[i] || present[constraint.kind] {
 					continue
 				}
-				retained := sqliteRenameForeign(part[constraint.start:constraint.end], table, finalTable, renames)
-				definition += " " + retained
+				raw := part[constraint.start:constraint.end]
+				var retained string
+				switch constraint.kind {
+				case "primary":
+					retained = sqliteStripAutoincrement(raw)
+				case "check":
+					if constraint.name == "" && sqliteIsInlineEnumCheck(raw, name) {
+						continue
+					}
+					retained = sqliteRename(raw, renames)
+				case "unique":
+					retained = raw
+				case "references":
+					retained = sqliteRenameForeign(raw, table, finalTable, renames)
+				default:
+					continue
+				}
+				if retained != "" {
+					definition += " " + retained
+				}
 			}
 			part = definition
 		} else {
